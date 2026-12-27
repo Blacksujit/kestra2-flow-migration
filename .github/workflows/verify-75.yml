@@ -1,0 +1,103 @@
+name: verify-75
+on:
+  push:
+    branches: ['verify/75**']
+permissions:
+  contents: read
+env:
+  KESTRA_MIGRATE_NO_UPDATE_CHECK: "1"
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git checkout -q HEAD~1
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - name: gofmt
+        run: test -z "$(gofmt -l internal main.go e2e | tee /dev/stderr)"
+      - run: go build ./... && go vet ./... && go vet -tags e2e ./...
+      - run: go test ./... -count=1
+      - run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+      - name: committed output-flows match a fresh run
+        run: |
+          go build -o /tmp/km .
+          rm -rf output-flows && /tmp/km --out output-flows input-flows/ > /tmp/new.log 2>&1
+          git status --porcelain output-flows | tee /tmp/s
+          test ! -s /tmp/s
+      - name: which corpus files differ from main
+        run: git diff --stat HEAD~1 HEAD
+      - name: only the changed test fails on the old code
+        run: |
+          git checkout -q HEAD~1 -- internal/migrate/migrate.go
+          if go test ./internal/migrate/ -count=1 > old.log 2>&1; then echo "passes on old code"; exit 1; fi
+          grep -E '^--- FAIL' old.log
+          test "$(grep -E '^--- FAIL' old.log | awk '{print $3}')" = TestApply_RewriteScheduleConditions_NotMultiChild
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          cp .ci-gate/pr-gate.sh /tmp/
+          git checkout -q HEAD~1
+          git config user.email "148805811+Blacksujit@users.noreply.github.com"
+          git remote add upstream https://github.com/kestra-io/kestra2-flow-migration.git
+          git fetch -q upstream main
+          bash /tmp/pr-gate.sh upstream/main "" "fix(conditions): block a Not when any of its conditions is true"
+  with-open-prs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: { pr: [74, 15] }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: |
+          git checkout -q HEAD~1
+          git config user.email t@example.com; git config user.name t
+          git fetch -q https://github.com/kestra-io/kestra2-flow-migration.git pull/${{ matrix.pr }}/head
+          git merge --no-edit FETCH_HEAD || true
+          echo "conflicts:"; git diff --name-only --diff-filter=U | tee /tmp/c
+          if grep -q '\.go$' /tmp/c; then exit 1; fi
+          go test ./internal/... -count=1 || echo "tests need the conflicts resolved first"
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        flow: [holiday-or-weekend, saturday-or-sunday, two-of-three]
+        tool: [fixed, main]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: git checkout -q HEAD~1
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: |
+          cp -r .ci-gate /tmp/g 2>/dev/null || git archive ${{ github.sha }} .ci-gate | tar -x -C /tmp
+          [ "${{ matrix.tool }}" = fixed ] || git checkout -q HEAD~1
+          go build -o /tmp/km .
+          pip install -q "git+https://github.com/Blacksujit/kestra-migration-gym@a26360c"
+      - name: replay 2025-12-01 to 2026-01-31 on 1.3.52 and 2.1.1
+        run: |
+          cd /tmp
+          v1=/tmp/.ci-gate/flows/${{ matrix.flow }}.yaml
+          ./km "$v1" > v2.yaml
+          grep 'when:' v2.yaml
+          want=0; [ "${{ matrix.tool }}" = fixed ] || want=1
+          rc=0
+          kmgym check "$v1" v2.yaml --from 2025-12-01 --to 2026-02-01 --out /tmp/kept > shown 2>&1 || rc=$?
+          cat shown
+          echo "exit $rc, expected $want"
+          [ "$rc" = "$want" ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "live-${{ matrix.flow }}-${{ matrix.tool }}", path: /tmp/kept }
