@@ -1091,11 +1091,8 @@ triggers:
 	}
 }
 
-// Multi-child Not preserves v1 semantics: `Not([A, B])` evaluated the inner
-// list as an AND and negated the result, i.e. `not (A and B)`. The rewrite
-// emits exactly that; if an author wrote multi-child Not expecting
-// per-child negation ("not A and not B") the output will look surprising —
-// but it faithfully matches what v1 did.
+// v1's `Not` passed only when none of its conditions was true, so this trigger
+// skips weekends and holidays, not just holidays that fall on a weekend.
 func TestApply_RewriteScheduleConditions_NotMultiChild(t *testing.T) {
 	in := `
 id: test-flow
@@ -1112,7 +1109,7 @@ triggers:
           - type: io.kestra.plugin.core.condition.Weekend
 `
 	out, warnings := applyWithWarnings(t, in)
-	want := `when: "{{ not ((isPublicHoliday(trigger.date, 'FR')) and (isWeekend(trigger.date))) }}"`
+	want := `when: "{{ not ((isPublicHoliday(trigger.date, 'FR')) or (isWeekend(trigger.date))) }}"`
 	if !strings.Contains(out, want) {
 		t.Errorf("missing expected `when:` expression, got:\n%s", out)
 	}

@@ -2099,13 +2099,9 @@ func parseWholeHour(s string) (int, string, bool) {
 	return h, zone, true
 }
 
-// convertNotCondition rewrites a v1 `Not` wrapper faithfully: Kestra 1.x
-// evaluated the inner `conditions` as an AND and negated the result, so
-// `Not([A, B])` is exactly `not (A and B)`. Some authors wrote multi-child
-// `Not` expecting per-child negation (de Morgan — "not A and not B"); that
-// was a v1 bug in their flow, not a migration problem. We preserve v1
-// semantics here and let the reader audit the migrated `when:` if they
-// expected different behavior.
+// convertNotCondition rewrites a v1 `Not` wrapper. Kestra 1.x passed only when
+// none of the inner `conditions` was true (`noneMatch` in Not.java), so
+// `Not([A, B])` is `not (A or B)`.
 func convertNotCondition(c *yaml.Node) (string, bool) {
 	inner := mappingValue(c, "conditions")
 	if inner == nil || inner.Kind != yaml.SequenceNode || len(inner.Content) == 0 {
@@ -2126,7 +2122,7 @@ func convertNotCondition(c *yaml.Node) (string, bool) {
 	for i, p := range parts {
 		wrapped[i] = "(" + p + ")"
 	}
-	return fmt.Sprintf("not (%s)", strings.Join(wrapped, " and ")), true
+	return fmt.Sprintf("not (%s)", strings.Join(wrapped, " or ")), true
 }
 
 func convertOrCondition(c *yaml.Node) (string, bool) {

@@ -10,4 +10,4 @@ triggers:
   - id: schedule
     type: io.kestra.plugin.core.trigger.Schedule
     cron: "0 11 * * *"
-    when: "{{ not ((isPublicHoliday(trigger.date, 'FR')) and (isWeekend(trigger.date))) }}"
+    when: "{{ not ((isPublicHoliday(trigger.date, 'FR')) or (isWeekend(trigger.date))) }}"
